@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""片道GO! (https://cp.toyota.jp/rentacar/) を監視し、条件に合う新着車両を Discord に通知する。"""
+import json
+import os
+import re
+import sys
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
+
+URL = "https://cp.toyota.jp/rentacar/"
+STATE_FILE = Path(os.environ.get("STATE_FILE", "state.json"))
+WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+
+# ---- 条件 ----
+START_PREF = os.environ.get("START_PREF", "愛知県")
+TARGET_DATE = date.fromisoformat(os.environ.get("TARGET_DATE", "2026-12-18"))
+# 返却先は「〇〇 返却可能店舗（下記参照）」と会社単位でしか出ないため、
+# 東京都の店舗を持つ返却会社名で判定する（ページ下部「片道GO!返却可能店舗一覧」の関東地区より）。
+# トヨタレンタリース神奈川は神奈川県なので除外している。
+RETURN_COMPANIES = [
+    s.strip()
+    for s in os.environ.get(
+        "RETURN_COMPANIES", "トヨタモビリティサービス,トヨタS&Dレンタシェア西東京"
+    ).split(",")
+    if s.strip()
+]
+
+
+def norm(s: str) -> str:
+    """全角/半角・空白の揺れを吸収する。"""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", s)).strip()
+
+
+def parse_period(text: str):
+    """'2026年12月11日 ～ 12月18日' / '2026年12月28日 ～ 2027年1月3日' を (start, end) に。"""
+    t = norm(text)
+    m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*[~〜～-]\s*(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日", t)
+    if not m:
+        return None
+    y1, m1, d1, y2, m2, d2 = m.groups()
+    start = date(int(y1), int(m1), int(d1))
+    end = date(int(y2) if y2 else int(y1), int(m2), int(d2))
+    if end < start and not y2:  # 年またぎ
+        end = date(end.year + 1, end.month, end.day)
+    return start, end
+
+
+def text_of(el, sel):
+    found = el.select_one(sel)
+    return norm(found.get_text(" ")) if found else ""
+
+
+def fetch_items():
+    res = requests.get(URL, headers={"User-Agent": "Mozilla/5.0 (katamichi-go-watcher)"}, timeout=30)
+    res.raise_for_status()
+    res.encoding = "utf-8"
+    soup = BeautifulSoup(res.text, "lxml")
+
+    items = {}
+    # 出発店舗順・返却店舗順の2つのリストに同じ車両が載るので key で重複を除く
+    for li in soup.select("li.service-item"):
+        start_shop = text_of(li, ".service-item__shop-start p:not(.label-sp)")
+        return_shop = text_of(li, ".service-item__shop-return p:not(.label-sp)")
+        period_text = text_of(li, ".service-item__date p:not(.label-sp)")
+        car = text_of(li, ".service-item__info__car-type p:not(.label-sp)")
+        cond = text_of(li, ".service-item__info__condition p:not(.label-sp)")
+        tel_shop = text_of(li, ".service-item__reserve-shop")
+        tel = text_of(li, ".service-item__reserve-tel")
+        body = li.select_one(".service-item__body")
+        entry_end = bool(body and "show-entry-end" in (body.get("class") or []))
+
+        key = "|".join([start_shop, return_shop, period_text, car])
+        items[key] = dict(
+            key=key, start_shop=start_shop, return_shop=return_shop, period=period_text,
+            car=car, cond=cond, tel_shop=tel_shop, tel=tel, entry_end=entry_end,
+        )
+    return list(items.values())
+
+
+def matches(it) -> bool:
+    if norm(START_PREF) not in it["start_shop"]:
+        return False
+    if not any(norm(c) in it["return_shop"] for c in RETURN_COMPANIES):
+        return False
+    p = parse_period(it["period"])
+    return bool(p and p[0] <= TARGET_DATE <= p[1])
+
+
+def notify(new_items):
+    lines = [f"🚗 **片道GO! 新着** {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"]
+    for it in new_items:
+        flag = "（※ページ上で受付終了表示の可能性あり）" if it["entry_end"] else ""
+        lines.append(
+            f"\n**{it['car']}**{flag}\n"
+            f"出発: {it['start_shop']}\n返却: {it['return_shop']}\n"
+            f"期間: {it['period']}\n条件: {it['cond']}\n"
+            f"予約: {it['tel_shop']} {it['tel']}"
+        )
+    lines.append(f"\n{URL}")
+    content = "\n".join(lines)
+    # Discord の 2000 文字制限に合わせて分割
+    chunks, buf = [], ""
+    for line in content.split("\n"):
+        if len(buf) + len(line) + 1 > 1900:
+            chunks.append(buf)
+            buf = ""
+        buf += line + "\n"
+    chunks.append(buf)
+    for c in chunks:
+        r = requests.post(WEBHOOK_URL, json={"content": c}, timeout=30)
+        r.raise_for_status()
+
+
+def main():
+    items = fetch_items()
+    if not items:
+        print("車両が1件も取れませんでした（ページ構造が変わった可能性）", file=sys.stderr)
+        sys.exit(1)
+    hits = [it for it in items if matches(it)]
+    print(f"全{len(items)}件中 条件一致 {len(hits)}件")
+
+    seen = set(json.loads(STATE_FILE.read_text())) if STATE_FILE.exists() else set()
+    new = [it for it in hits if it["key"] not in seen]
+    for it in new:
+        print("NEW:", it["key"])
+
+    if new:
+        if WEBHOOK_URL:
+            notify(new)
+        else:
+            print("DISCORD_WEBHOOK_URL 未設定のため通知はスキップ", file=sys.stderr)
+    # 今回一致したものだけを保存（一度消えて再掲載された場合も再通知される）
+    STATE_FILE.write_text(json.dumps(sorted(it["key"] for it in hits), ensure_ascii=False, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()
