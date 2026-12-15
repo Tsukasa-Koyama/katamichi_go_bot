@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""片道GO! (https://cp.toyota.jp/rentacar/) を監視し、条件に合う新着車両を Discord に通知する。"""
+"""片道GO! (https://cp.toyota.jp/rentacar/) を監視し、条件に合う新着車両を Discord / ntfy に通知する。"""
 import json
 import os
 import re
@@ -17,6 +17,9 @@ WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 # 先頭に付けるメンション（例: "<@123456789012345678>" や "@everyone"）。
 # Discord はメンション付きのメッセージだとスマホにもプッシュ通知を出しやすい。
 MENTION = os.environ.get("DISCORD_MENTION", "").strip()
+# ntfy (https://ntfy.sh) のトピック名。誰でも購読できるので推測されにくい名前にする。
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
+NTFY_SERVER = (os.environ.get("NTFY_SERVER", "").strip() or "https://ntfy.sh").rstrip("/")
 
 # ---- 条件 ----
 START_PREF = os.environ.get("START_PREF", "愛知県")
@@ -93,18 +96,7 @@ def matches(it) -> bool:
     return bool(p and p[0] <= TARGET_DATE <= p[1])
 
 
-def notify(new_items):
-    lines = [f"{MENTION} 🚗 **片道GO! 新着** {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"]
-    for it in new_items:
-        flag = "（※ページ上で受付終了表示の可能性あり）" if it["entry_end"] else ""
-        lines.append(
-            f"\n**{it['car']}**{flag}\n"
-            f"出発: {it['start_shop']}\n返却: {it['return_shop']}\n"
-            f"期間: {it['period']}\n条件: {it['cond']}\n"
-            f"予約: {it['tel_shop']} {it['tel']}"
-        )
-    lines.append(f"\n{URL}")
-    content = "\n".join(lines)
+def send_discord(content: str):
     # Discord の 2000 文字制限に合わせて分割
     chunks, buf = [], ""
     for line in content.split("\n"):
@@ -118,22 +110,79 @@ def notify(new_items):
         r.raise_for_status()
 
 
+def send_ntfy(title: str, message: str, priority: int = 4, tags=("car",)):
+    # JSON で送ると日本語のタイトルもそのまま使える
+    r = requests.post(
+        NTFY_SERVER,
+        json={
+            "topic": NTFY_TOPIC,
+            "title": title,
+            "message": message[:3900],
+            "priority": priority,
+            "tags": list(tags),
+            "click": URL,
+        },
+        timeout=30,
+    )
+    r.raise_for_status()
+
+
+def send_all(title: str, body: str, discord_body: str, priority: int = 4, tags=("car",)) -> bool:
+    """設定済みの全通知先に送る。1つでも成功すれば True。失敗は標準エラーに出す。"""
+    targets = []
+    if WEBHOOK_URL:
+        targets.append(("Discord", lambda: send_discord(f"{MENTION} {discord_body}".strip())))
+    if NTFY_TOPIC:
+        targets.append(("ntfy", lambda: send_ntfy(title, body, priority, tags)))
+    if not targets:
+        print("通知先が未設定です（DISCORD_WEBHOOK_URL / NTFY_TOPIC）", file=sys.stderr)
+        return False
+    ok = 0
+    for name, fn in targets:
+        try:
+            fn()
+            print(f"{name} に送信しました")
+            ok += 1
+        except Exception as e:
+            print(f"{name} への送信に失敗: {e}", file=sys.stderr)
+    global SEND_FAILED
+    SEND_FAILED = ok < len(targets)
+    return ok > 0
+
+
+SEND_FAILED = False
+
+
+def notify(new_items) -> bool:
+    title = f"片道GO! 新着 {START_PREF}発→東京都着 {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"
+    blocks = []
+    for it in new_items:
+        flag = "（※ページ上で受付終了表示の可能性あり）" if it["entry_end"] else ""
+        blocks.append(
+            f"{it['car']}{flag}\n"
+            f"出発: {it['start_shop']}\n返却: {it['return_shop']}\n"
+            f"期間: {it['period']}\n条件: {it['cond']}\n"
+            f"予約: {it['tel_shop']} {it['tel']}"
+        )
+    body = "\n\n".join(blocks)
+    discord_body = f"🚗 **{title}**\n\n" + "\n\n".join(
+        "**" + b.replace("\n", "**\n", 1) for b in blocks
+    ) + f"\n\n{URL}"
+    return send_all(title, body, discord_body, priority=5, tags=("car", "rotating_light"))
+
+
 def send_test():
-    """webhook の疎通確認用。ページも取得して現在の一致件数を添える。state は更新しない。"""
-    if not WEBHOOK_URL:
-        print("DISCORD_WEBHOOK_URL が設定されていません", file=sys.stderr)
-        sys.exit(1)
+    """通知先の疎通確認用。ページも取得して現在の一致件数を添える。state は更新しない。"""
     try:
         items = fetch_items()
         status = f"ページ取得OK: 全{len(items)}件中 条件一致 {sum(matches(it) for it in items)}件"
     except Exception as e:  # ページ側の不調でもテスト通知自体は送る
         status = f"ページ取得失敗: {e}"
-    r = requests.post(
-        WEBHOOK_URL,
-        json={"content": f"{MENTION} ✅ **片道GO! 監視のテスト通知です**\n条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"},
-        timeout=30,
-    )
-    r.raise_for_status()
+    title = "片道GO! 監視のテスト通知です"
+    body = f"条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"
+    send_all(title, body, f"✅ **{title}**\n{body}", priority=3, tags=("white_check_mark",))
+    if SEND_FAILED or not (WEBHOOK_URL or NTFY_TOPIC):
+        sys.exit(1)
     print("テスト通知を送信しました:", status)
 
 
@@ -153,13 +202,13 @@ def main():
     for it in new:
         print("NEW:", it["key"])
 
-    if new:
-        if WEBHOOK_URL:
-            notify(new)
-        else:
-            print("DISCORD_WEBHOOK_URL 未設定のため通知はスキップ", file=sys.stderr)
+    if new and not notify(new):
+        # どこにも送れなかったときは state を更新せず、次回また通知を試みる
+        sys.exit(1)
     # 今回一致したものだけを保存（一度消えて再掲載された場合も再通知される）
     STATE_FILE.write_text(json.dumps(sorted(it["key"] for it in hits), ensure_ascii=False, indent=1) + "\n")
+    if SEND_FAILED:
+        sys.exit(1)  # 一部の通知先だけ失敗した場合もジョブを失敗にして気づけるようにする
 
 
 if __name__ == "__main__":

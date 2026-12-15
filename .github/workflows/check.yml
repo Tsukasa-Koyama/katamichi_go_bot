@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       test_notify:
-        description: "Discordにテスト通知だけ送る（監視・状態保存はしない）"
+        description: "Discord/ntfyにテスト通知だけ送る（監視・状態保存はしない）"
         type: boolean
         default: false
 
@@ -52,11 +52,13 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_MENTION: ${{ vars.DISCORD_MENTION }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ vars.NTFY_SERVER }}
           START_PREF: 愛知県
           TEST_NOTIFY: ${{ inputs.test_notify }}
         run: python check.py
       - name: Save state
-        if: steps.expire.outputs.expired != 'true' && !inputs.test_notify
+        if: always() && steps.expire.outputs.expired != 'true' && !inputs.test_notify
         run: |
           if ! git diff --quiet state.json; then
             git config user.name "github-actions[bot]"
