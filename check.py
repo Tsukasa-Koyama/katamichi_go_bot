@@ -115,7 +115,29 @@ def notify(new_items):
         r.raise_for_status()
 
 
+def send_test():
+    """webhook の疎通確認用。ページも取得して現在の一致件数を添える。state は更新しない。"""
+    if not WEBHOOK_URL:
+        print("DISCORD_WEBHOOK_URL が設定されていません", file=sys.stderr)
+        sys.exit(1)
+    try:
+        items = fetch_items()
+        status = f"ページ取得OK: 全{len(items)}件中 条件一致 {sum(matches(it) for it in items)}件"
+    except Exception as e:  # ページ側の不調でもテスト通知自体は送る
+        status = f"ページ取得失敗: {e}"
+    r = requests.post(
+        WEBHOOK_URL,
+        json={"content": f"✅ **片道GO! 監視のテスト通知です**\n条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"},
+        timeout=30,
+    )
+    r.raise_for_status()
+    print("テスト通知を送信しました:", status)
+
+
 def main():
+    if os.environ.get("TEST_NOTIFY", "").lower() in ("1", "true", "yes"):
+        send_test()
+        return
     items = fetch_items()
     if not items:
         print("車両が1件も取れませんでした（ページ構造が変わった可能性）", file=sys.stderr)
