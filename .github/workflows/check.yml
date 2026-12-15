@@ -51,6 +51,7 @@ jobs:
         if: steps.expire.outputs.expired != 'true'
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_MENTION: ${{ vars.DISCORD_MENTION }}
           START_PREF: 愛知県
           TEST_NOTIFY: ${{ inputs.test_notify }}
         run: python check.py

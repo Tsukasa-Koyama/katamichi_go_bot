@@ -14,6 +14,9 @@ from bs4 import BeautifulSoup
 URL = "https://cp.toyota.jp/rentacar/"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "state.json"))
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+# 先頭に付けるメンション（例: "<@123456789012345678>" や "@everyone"）。
+# Discord はメンション付きのメッセージだとスマホにもプッシュ通知を出しやすい。
+MENTION = os.environ.get("DISCORD_MENTION", "").strip()
 
 # ---- 条件 ----
 START_PREF = os.environ.get("START_PREF", "愛知県")
@@ -91,7 +94,7 @@ def matches(it) -> bool:
 
 
 def notify(new_items):
-    lines = [f"🚗 **片道GO! 新着** {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"]
+    lines = [f"{MENTION} 🚗 **片道GO! 新着** {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"]
     for it in new_items:
         flag = "（※ページ上で受付終了表示の可能性あり）" if it["entry_end"] else ""
         lines.append(
@@ -127,7 +130,7 @@ def send_test():
         status = f"ページ取得失敗: {e}"
     r = requests.post(
         WEBHOOK_URL,
-        json={"content": f"✅ **片道GO! 監視のテスト通知です**\n条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"},
+        json={"content": f"{MENTION} ✅ **片道GO! 監視のテスト通知です**\n条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"},
         timeout=30,
     )
     r.raise_for_status()
