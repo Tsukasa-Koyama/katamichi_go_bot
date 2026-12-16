@@ -51,7 +51,7 @@ jobs:
         if: steps.expire.outputs.expired != 'true'
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          DISCORD_MENTION: ${{ vars.DISCORD_MENTION }}
+          DISCORD_MENTION: ${{ secrets.DISCORD_MENTION || vars.DISCORD_MENTION }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ vars.NTFY_SERVER }}
           START_PREF: 愛知県
