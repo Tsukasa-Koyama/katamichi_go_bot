@@ -14,6 +14,10 @@ from bs4 import BeautifulSoup
 
 URL = "https://cp.toyota.jp/rentacar/"
 STATE_FILE = Path(os.environ.get("STATE_FILE", "state.json"))
+# ページ取得の連続失敗回数。GitHub のサーバーによってはサイトに弾かれることがあるため、
+# 1回の失敗ではジョブを失敗にせず、連続して失敗したときだけ通知する。
+HEALTH_FILE = Path(os.environ.get("HEALTH_FILE", "health.json"))
+FAIL_ALERT_AT = int(os.environ.get("FAIL_ALERT_AT", "10"))
 WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 # 先頭に付けるメンション（例: "<@123456789012345678>" や "@everyone"）。
 # Discord はメンション付きのメッセージだとスマホにもプッシュ通知を出しやすい。
@@ -63,15 +67,15 @@ def text_of(el, sel):
 
 def fetch_items():
     # サイト側が一時的に 403 / 5xx を返すことがあるので、少し待って数回やり直す
-    for attempt in range(1, 5):
+    for attempt in range(1, 4):
         try:
             res = requests.get(URL, headers={"User-Agent": "Mozilla/5.0 (katamichi-go-watcher)"}, timeout=30)
             res.raise_for_status()
             break
         except requests.RequestException as e:
-            if attempt == 4:
+            if attempt == 3:
                 raise
-            wait = 15 * attempt
+            wait = 10 * attempt
             print(f"ページ取得失敗（{attempt}回目）: {e} → {wait}秒後に再試行", file=sys.stderr)
             time.sleep(wait)
     res.encoding = "utf-8"
@@ -201,10 +205,23 @@ def main():
     if os.environ.get("TEST_NOTIFY", "").lower() in ("1", "true", "yes"):
         send_test()
         return
-    items = fetch_items()
-    if not items:
-        print("車両が1件も取れませんでした（ページ構造が変わった可能性）", file=sys.stderr)
-        sys.exit(1)
+    health = json.loads(HEALTH_FILE.read_text()) if HEALTH_FILE.exists() else {"fail_count": 0}
+    try:
+        items = fetch_items()
+        if not items:
+            raise RuntimeError("車両が1件も取れませんでした（ページ構造が変わった可能性）")
+    except Exception as e:
+        health["fail_count"] = health.get("fail_count", 0) + 1
+        HEALTH_FILE.write_text(json.dumps(health) + "\n")
+        print(f"::warning::ページ取得失敗（{health['fail_count']}回連続）: {e}")
+        if health["fail_count"] == FAIL_ALERT_AT:
+            msg = f"ページの取得に{FAIL_ALERT_AT}回連続で失敗しています．監視が止まっている可能性があるので，片道GO!のページを自分でも確認してください．\n最後のエラー: {e}"
+            send_all("片道GO! 監視エラー", msg, f"⚠️ **片道GO! 監視エラー**\n{msg}\n{URL}", priority=4, tags=("warning",))
+            sys.exit(1)  # このときだけジョブを失敗にする
+        return
+    if health.get("fail_count"):
+        health["fail_count"] = 0
+        HEALTH_FILE.write_text(json.dumps(health) + "\n")
     hits = [it for it in items if matches(it)]
     print(f"全{len(items)}件中 条件一致 {len(hits)}件")
 
