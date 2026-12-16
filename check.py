@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from datetime import date
 from pathlib import Path
@@ -61,8 +62,18 @@ def text_of(el, sel):
 
 
 def fetch_items():
-    res = requests.get(URL, headers={"User-Agent": "Mozilla/5.0 (katamichi-go-watcher)"}, timeout=30)
-    res.raise_for_status()
+    # サイト側が一時的に 403 / 5xx を返すことがあるので、少し待って数回やり直す
+    for attempt in range(1, 5):
+        try:
+            res = requests.get(URL, headers={"User-Agent": "Mozilla/5.0 (katamichi-go-watcher)"}, timeout=30)
+            res.raise_for_status()
+            break
+        except requests.RequestException as e:
+            if attempt == 4:
+                raise
+            wait = 15 * attempt
+            print(f"ページ取得失敗（{attempt}回目）: {e} → {wait}秒後に再試行", file=sys.stderr)
+            time.sleep(wait)
     res.encoding = "utf-8"
     soup = BeautifulSoup(res.text, "lxml")
 
