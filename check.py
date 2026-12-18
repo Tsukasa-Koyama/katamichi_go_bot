@@ -27,15 +27,17 @@ NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
 NTFY_SERVER = (os.environ.get("NTFY_SERVER", "").strip() or "https://ntfy.sh").rstrip("/")
 
 # ---- 条件 ----
-START_PREF = os.environ.get("START_PREF", "愛知県")
-TARGET_DATE = date.fromisoformat(os.environ.get("TARGET_DATE", "2026-12-18"))
-# 返却先は「〇〇 返却可能店舗（下記参照）」と会社単位でしか出ないため、
-# 東京都の店舗を持つ返却会社名で判定する（ページ下部「片道GO!返却可能店舗一覧」の関東地区より）。
-# トヨタレンタリース神奈川は神奈川県なので除外している。
+START_PREF = os.environ.get("START_PREF", "東京都")
+DEST_LABEL = os.environ.get("DEST_LABEL", "愛知県")
+# 出発期間がこの範囲と1日でも重なる車両を対象にする
+TARGET_DATE_FROM = date.fromisoformat(os.environ.get("TARGET_DATE_FROM", os.environ.get("TARGET_DATE", "2026-12-19")))
+TARGET_DATE_TO = date.fromisoformat(os.environ.get("TARGET_DATE_TO", os.environ.get("TARGET_DATE", "2026-12-20")))
+# 返却先は「〇〇 返却可能店舗（下記参照）」と会社単位でしか出ないため、返却会社名で判定する
+# （ページ下部「片道GO!返却可能店舗一覧」より）。愛知県着ならトヨタレンタリース愛知・名古屋。
 RETURN_COMPANIES = [
     s.strip()
     for s in os.environ.get(
-        "RETURN_COMPANIES", "トヨタモビリティサービス,トヨタS&Dレンタシェア西東京"
+        "RETURN_COMPANIES", "トヨタレンタリース愛知,トヨタレンタリース名古屋"
     ).split(",")
     if s.strip()
 ]
@@ -108,7 +110,7 @@ def matches(it) -> bool:
     if not any(norm(c) in it["return_shop"] for c in RETURN_COMPANIES):
         return False
     p = parse_period(it["period"])
-    return bool(p and p[0] <= TARGET_DATE <= p[1])
+    return bool(p and p[0] <= TARGET_DATE_TO and TARGET_DATE_FROM <= p[1])
 
 
 def send_discord(content: str):
@@ -168,8 +170,14 @@ def send_all(title: str, body: str, discord_body: str, priority: int = 4, tags=(
 SEND_FAILED = False
 
 
+def date_label() -> str:
+    if TARGET_DATE_FROM == TARGET_DATE_TO:
+        return f"{TARGET_DATE_FROM:%m/%d}出発可"
+    return f"{TARGET_DATE_FROM:%m/%d}〜{TARGET_DATE_TO:%m/%d}出発可"
+
+
 def notify(new_items) -> bool:
-    title = f"片道GO! 新着 {START_PREF}発→東京都着 {TARGET_DATE:%m/%d}出発可 ({len(new_items)}件)"
+    title = f"片道GO! 新着 {START_PREF}発→{DEST_LABEL}着 {date_label()} ({len(new_items)}件)"
     blocks = []
     for it in new_items:
         flag = "（※ページ上で受付終了表示の可能性あり）" if it["entry_end"] else ""
@@ -194,7 +202,7 @@ def send_test():
     except Exception as e:  # ページ側の不調でもテスト通知自体は送る
         status = f"ページ取得失敗: {e}"
     title = "片道GO! 監視のテスト通知です"
-    body = f"条件: {START_PREF}発 → 東京都着 / {TARGET_DATE:%m/%d}出発可\n{status}"
+    body = f"条件: {START_PREF}発 → {DEST_LABEL}着 / {date_label()}\n{status}"
     send_all(title, body, f"✅ **{title}**\n{body}", priority=3, tags=("white_check_mark",))
     if SEND_FAILED or not (WEBHOOK_URL or NTFY_TOPIC):
         sys.exit(1)

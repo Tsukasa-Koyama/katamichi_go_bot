@@ -15,7 +15,8 @@ permissions:
   actions: write   # 期限切れ時にワークフロー自身を無効化するため
 
 env:
-  TARGET_DATE: "2026-12-18"
+  TARGET_DATE_FROM: "2026-12-19"
+  TARGET_DATE_TO: "2026-12-20"
 
 concurrency:
   group: katamichi-go-check
@@ -33,8 +34,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           today=$(TZ=Asia/Tokyo date +%F)
-          if [[ "$today" > "$TARGET_DATE" ]]; then
-            echo "$today は $TARGET_DATE を過ぎたのでワークフローを無効化します"
+          if [[ "$today" > "$TARGET_DATE_TO" ]]; then
+            echo "$today は $TARGET_DATE_TO を過ぎたのでワークフローを無効化します"
             gh workflow disable "${{ github.workflow }}" -R "${{ github.repository }}"
             echo "expired=true" >> "$GITHUB_OUTPUT"
           fi
@@ -54,7 +55,9 @@ jobs:
           DISCORD_MENTION: ${{ secrets.DISCORD_MENTION || vars.DISCORD_MENTION }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ vars.NTFY_SERVER }}
-          START_PREF: 愛知県
+          START_PREF: 東京都
+          DEST_LABEL: 愛知県
+          RETURN_COMPANIES: トヨタレンタリース愛知,トヨタレンタリース名古屋
           TEST_NOTIFY: ${{ inputs.test_notify }}
         run: python check.py
       - name: Save state
